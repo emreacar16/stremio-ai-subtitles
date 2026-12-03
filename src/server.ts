@@ -1,5 +1,6 @@
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
+import { resolve } from "node:path";
 import express, { type NextFunction, type Request, type Response } from "express";
 import { resolveConfig, type AppEnvConfig } from "./config.ts";
 import { makeCacheKey, type TranslationCache } from "./cache.ts";
@@ -182,6 +183,10 @@ export function createApp(deps: ServerDeps): express.Express {
     res.type("html").send(renderConfigureHtml());
   });
 
+  app.get("/logo.png", (_req, res) => {
+    res.sendFile(resolve(import.meta.dirname, "../logo.png"));
+  });
+
   app.get("/:config/configure", (_req, res) => {
     res.type("html").send(renderConfigureHtml());
   });
@@ -189,9 +194,12 @@ export function createApp(deps: ServerDeps): express.Express {
   const handleManifest = (req: Request, res: Response) => {
     const configToken = typeof req.params.config === "string" ? req.params.config : undefined;
     const cfg = resolveConfig(deps.envConfig, configToken);
+    const host = req.get("host");
+    const origin = host ? `${req.protocol}://${host}` : `http://127.0.0.1:${deps.envConfig.port}`;
     res.json({
       ...MANIFEST_BASE,
       name: `DeepSeek AI Subtitles (${cfg.targetLang})`,
+      logo: `${origin}/logo.png`,
     });
   };
 

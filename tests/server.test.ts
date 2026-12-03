@@ -7,7 +7,7 @@ import { TranslationCache } from "../src/cache.ts";
 describe("server", () => {
   it("serves manifest, subtitle candidates, configure page, and translates SRT with CORS", async () => {
     const cache = new TranslationCache(":memory:");
-    const mockFetch: typeof fetch = async (url) => {
+    const mockFetch: typeof fetch = async (url, init) => {
       const u = String(url);
       if (u.includes("opensubtitles-v3.strem.io")) {
         return new Response(
@@ -17,8 +17,32 @@ describe("server", () => {
           { status: 200 }
         );
       }
+      if (u.includes("v3-cinemeta.strem.io/catalog/")) {
+        return new Response(
+          JSON.stringify({
+            metas: [{ id: "tt0133093", type: "movie", name: "The Matrix", genres: ["Action"] }],
+          }),
+          { status: 200 }
+        );
+      }
+      if (u.includes("v3-cinemeta.strem.io/meta/")) {
+        return new Response(
+          JSON.stringify({
+            meta: { id: "tt0133093", type: "movie", name: "The Matrix", description: "Hacker.", genres: ["Action"], imdbRating: "8.7" },
+          }),
+          { status: 200 }
+        );
+      }
       if (u === "https://subs.test/a.srt") {
         return new Response("1\n00:00:01,000 --> 00:00:02,000\nHi\n", { status: 200 });
+      }
+      if (String(init?.body ?? "").includes("whyWatch")) {
+        return new Response(
+          JSON.stringify({
+            choices: [{ message: { content: JSON.stringify({ description: "Korsan.", whyWatch: "Harika." }) } }],
+          }),
+          { status: 200 }
+        );
       }
       return new Response(
         JSON.stringify({
@@ -72,6 +96,23 @@ describe("server", () => {
 
       const cfgRoute = await fetch(`http://127.0.0.1:${port}/e30/configure`);
       assert.equal(cfgRoute.status, 200);
+
+      const catRes = await fetch(`http://127.0.0.1:${port}/catalog/movie/tr-trending-movies.json`);
+      assert.equal(catRes.status, 200);
+      const catJson = (await catRes.json()) as { metas: Array<{ id: string; genres: string[] }> };
+      assert.equal(catJson.metas[0].id, "aitr:tt0133093");
+      assert.deepEqual(catJson.metas[0].genres, ["Aksiyon"]);
+
+      const metaRes = await fetch(`http://127.0.0.1:${port}/meta/movie/aitr:tt0133093.json`);
+      assert.equal(metaRes.status, 200);
+      const metaJson = (await metaRes.json()) as { meta: { id: string; description: string } };
+      assert.equal(metaJson.meta.id, "aitr:tt0133093");
+      assert.match(metaJson.meta.description, /Neden İzlenir\?/);
+
+      const aitrSubs = await fetch(`http://127.0.0.1:${port}/subtitles/movie/aitr:tt0133093.json`);
+      assert.equal(aitrSubs.status, 200);
+      const aitrSubsJson = (await aitrSubs.json()) as { subtitles: unknown[] };
+      assert.equal(aitrSubsJson.subtitles.length, 1);
     } finally {
       server.close();
       cache.close();

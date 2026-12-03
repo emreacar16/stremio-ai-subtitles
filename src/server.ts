@@ -3,6 +3,8 @@ import { isIP } from "node:net";
 import express, { type NextFunction, type Request, type Response } from "express";
 import { resolveConfig, type AppEnvConfig } from "./config.ts";
 import { makeCacheKey, type TranslationCache } from "./cache.ts";
+import { CATALOG_DEFINITIONS, fetchTurkishCatalog } from "./catalog.ts";
+import { fetchAndTranslateMeta, stripAitrPrefix } from "./meta.ts";
 import { parseSrt } from "./srt.ts";
 import { fetchUpstreamSubtitles, parseExtraString, scoreAndRankSubtitles, toIso639_2 } from "./subtitles.ts";
 import { translateSrt } from "./translator.ts";
@@ -67,13 +69,13 @@ export interface ServerDeps {
 
 const MANIFEST_BASE = {
   id: "community.deepseek.subtitles",
-  version: "1.0.0",
-  name: "DeepSeek AI Subtitles",
-  description: "Fetch SRT subtitles and translate them on-demand with DeepSeek AI.",
-  resources: ["subtitles"],
+  version: "1.1.0",
+  name: "DeepSeek & Gemini AI (TR)",
+  description: "Türkçe Kataloglar, AI Film/Dizi Özeti (Neden İzlenir?) ve AI Altyazı Çevirisi.",
+  resources: ["subtitles", "catalog", "meta"],
   types: ["movie", "series"],
-  idPrefixes: ["tt"],
-  catalogs: [],
+  idPrefixes: ["tt", "aitr:"],
+  catalogs: CATALOG_DEFINITIONS,
   behaviorHints: {
     configurable: true,
     configurationRequired: false,
@@ -196,10 +198,53 @@ export function createApp(deps: ServerDeps): express.Express {
   app.get("/manifest.json", handleManifest);
   app.get("/:config/manifest.json", handleManifest);
 
+  const handleCatalog = async (req: Request, res: Response) => {
+    const type = String(req.params.type ?? "");
+    const id = String(req.params.id ?? "").replace(/\.json$/, "");
+    const extraRaw = typeof req.params.extra === "string" ? req.params.extra.replace(/\.json$/, "") : undefined;
+    const metas = await fetchTurkishCatalog(type, id, fetchImpl, extraRaw);
+    res.json({ metas });
+  };
+
+  app.get("/catalog/:type/:id/:extra.json", handleCatalog);
+  app.get("/catalog/:type/:id.json", handleCatalog);
+  app.get("/:config/catalog/:type/:id/:extra.json", handleCatalog);
+  app.get("/:config/catalog/:type/:id.json", handleCatalog);
+
+  const handleMeta = async (req: Request, res: Response) => {
+    const configToken = typeof req.params.config === "string" ? req.params.config : undefined;
+    const cfg = resolveConfig(deps.envConfig, configToken);
+    const type = String(req.params.type ?? "");
+    const id = String(req.params.id ?? "").replace(/\.json$/, "");
+    try {
+      const meta = await fetchAndTranslateMeta({
+        type,
+        id,
+        targetLang: cfg.targetLang,
+        aiProvider: cfg.aiProvider,
+        geminiApiKey: cfg.geminiApiKey,
+        geminiModel: cfg.geminiModel,
+        deepseekApiKey: cfg.deepseekApiKey,
+        cache: deps.cache,
+        fetchImpl,
+      });
+      if (!meta) {
+        res.status(404).json({ meta: null });
+        return;
+      }
+      res.json({ meta });
+    } catch {
+      res.status(502).json({ meta: null });
+    }
+  };
+
+  app.get("/meta/:type/:id.json", handleMeta);
+  app.get("/:config/meta/:type/:id.json", handleMeta);
+
   const handleSubtitles = async (req: Request, res: Response) => {
     const configToken = typeof req.params.config === "string" ? req.params.config : undefined;
     const type = String(req.params.type ?? "");
-    const id = String(req.params.id ?? "").replace(/\.json$/, "");
+    const id = stripAitrPrefix(String(req.params.id ?? "").replace(/\.json$/, ""));
     const extraRaw = typeof req.params.extra === "string" ? req.params.extra.replace(/\.json$/, "") : undefined;
 
     const cfg = resolveConfig(deps.envConfig, configToken);

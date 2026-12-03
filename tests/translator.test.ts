@@ -114,4 +114,43 @@ describe("translator", () => {
     assert.ok(calledUrls.some((u) => u.includes("generativelanguage.googleapis.com")));
     assert.ok(calledUrls.some((u) => u.includes("api.deepseek.com")));
   });
+
+  it("passes previous cues as read-only context for subsequent batches", async () => {
+    const srt =
+      "1\n00:00:01,000 --> 00:00:02,000\nAre you ready?\n\n2\n00:00:03,000 --> 00:00:04,000\nLet's go.\n";
+    const payloads: Array<{ context?: string[]; items: Array<{ id: number; t: string }> }> = [];
+    const mockFetch: typeof fetch = async (_url, init) => {
+      const body = JSON.parse(String(init?.body));
+      const userMsg = JSON.parse(body.messages[1].content);
+      payloads.push(userMsg);
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  items: userMsg.items.map((it: { id: number }) => ({ id: it.id, t: "Tamam" })),
+                }),
+              },
+            },
+          ],
+        }),
+        { status: 200 }
+      );
+    };
+
+    await translateSrt({
+      rawSrt: srt,
+      targetLang: "Turkish",
+      aiProvider: "gemini",
+      geminiApiKey: "gm-key",
+      batchSize: 1,
+      concurrency: 1,
+      fetchImpl: mockFetch,
+    });
+
+    assert.equal(payloads.length, 2);
+    assert.equal(payloads[0].context, undefined);
+    assert.deepEqual(payloads[1].context, ["Are you ready?"]);
+  });
 });

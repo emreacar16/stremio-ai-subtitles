@@ -51,30 +51,47 @@ function stripJsonFences(raw: string): string {
   return trimmed;
 }
 
+function buildSystemPrompt(targetLang: string): string {
+  const isTurkish = /^(turkish|türkçe|tur|tr)$/i.test(targetLang.trim());
+  const langRules = isTurkish
+    ? `Use natural, idiomatic, spoken Turkish (günlük konuşma dili). Avoid stiff word-for-word English calques. Keep sen/siz register consistent within a scene, translate idioms by meaning, keep lines concise for screen reading, and translate sound cues like (PHONE RINGING) naturally (e.g. (TELEFON ÇALAR)).`
+    : `Use natural, idiomatic, spoken ${targetLang}. Avoid literal word-for-word translations, translate idioms by meaning, and keep lines concise for screen reading.`;
+
+  return (
+    `You are an expert film and TV subtitle translator. Read the entire batch (and optional read-only "context" from the previous lines) as a continuous dialogue before translating so short fragments make full sense in context. ` +
+    `${langRules} ` +
+    `Preserve HTML tags (<i>, <b>) and line breaks (\\n). ` +
+    `Do NOT translate "context". Translate ONLY "items" and return ONLY valid JSON matching {"items": [{"id": number, "t": string}]} with every exact "id".`
+  );
+}
+
 async function translateBatchOnce(
   batch: IndexedCue[],
+  context: string[] | undefined,
   targetLang: string,
   target: ProviderTarget,
   fetchImpl: typeof fetch
 ): Promise<Map<number, string>> {
+  const userPayload: { context?: string[]; items: Array<{ id: number; t: string }> } = {
+    items: batch.map((b) => ({ id: b.pos, t: b.cue.text })),
+  };
+  if (context && context.length > 0) {
+    userPayload.context = context;
+  }
+
   const payload = {
     model: target.model,
-    temperature: 0.2,
+    temperature: 0.3,
     max_tokens: 8192,
     response_format: { type: "json_object" },
     messages: [
       {
         role: "system",
-        content:
-          `You are a professional subtitle translator. Translate every subtitle item's "t" field into natural, idiomatic ${targetLang}. ` +
-          `Preserve HTML tags (like <i>, <b>) and line breaks (\\n). ` +
-          `Return ONLY valid JSON matching {"items": [{"id": number, "t": string}]} with every exact "id" value.`,
+        content: buildSystemPrompt(targetLang),
       },
       {
         role: "user",
-        content: JSON.stringify({
-          items: batch.map((b) => ({ id: b.pos, t: b.cue.text })),
-        }),
+        content: JSON.stringify(userPayload),
       },
     ],
   };
@@ -127,16 +144,17 @@ async function translateBatchOnce(
 
 async function translateBatchWithRetry(
   batch: IndexedCue[],
+  context: string[] | undefined,
   targetLang: string,
   target: ProviderTarget,
   fetchImpl: typeof fetch
 ): Promise<{ map: Map<number, string>; succeeded: boolean }> {
   try {
-    return { map: await translateBatchOnce(batch, targetLang, target, fetchImpl), succeeded: true };
+    return { map: await translateBatchOnce(batch, context, targetLang, target, fetchImpl), succeeded: true };
   } catch (err) {
     if (err instanceof NonRetryableError) throw err;
     try {
-      return { map: await translateBatchOnce(batch, targetLang, target, fetchImpl), succeeded: true };
+      return { map: await translateBatchOnce(batch, context, targetLang, target, fetchImpl), succeeded: true };
     } catch (retryErr) {
       if (retryErr instanceof NonRetryableError) throw retryErr;
       return { map: new Map(), succeeded: false };
@@ -161,6 +179,10 @@ async function runWithTarget(
     chunk.map((cue) => ({ pos: globalPos++, cue }))
   );
 
+  const contexts = batches.map((_, i) =>
+    i === 0 ? undefined : batches[i - 1].slice(-2).map((b) => b.cue.text)
+  );
+
   const results = new Array<{ map: Map<number, string>; succeeded: boolean }>(batches.length);
   let cursor = 0;
 
@@ -169,7 +191,13 @@ async function runWithTarget(
       const idx = cursor;
       cursor += 1;
       if (idx >= batches.length) break;
-      results[idx] = await translateBatchWithRetry(batches[idx], targetLang, target, fetchImpl);
+      results[idx] = await translateBatchWithRetry(
+        batches[idx],
+        contexts[idx],
+        targetLang,
+        target,
+        fetchImpl
+      );
     }
   }
 

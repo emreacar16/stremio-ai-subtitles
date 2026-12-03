@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { translateSrtWithDeepSeek } from "../src/translator.ts";
+import { translateSrt, translateSrtWithDeepSeek } from "../src/translator.ts";
 
 describe("translator", () => {
   it("translates batches in parallel without touching timecodes and falls back on malformed batch", async () => {
@@ -85,5 +85,33 @@ describe("translator", () => {
       /401|Translation failed/
     );
     assert.equal(authCalls, 1);
+  });
+
+  it("uses Gemini as primary provider and falls back to DeepSeek on Gemini failure", async () => {
+    const srt = "1\n00:00:01,000 --> 00:00:02,000\nHello\n";
+    const calledUrls: string[] = [];
+    const mockFetch: typeof fetch = async (url) => {
+      const u = String(url);
+      calledUrls.push(u);
+      if (u.includes("generativelanguage.googleapis.com")) {
+        return new Response("Rate limit", { status: 429 });
+      }
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content: JSON.stringify({ items: [{ id: 1, t: "Merhaba" }] }) } }] }),
+        { status: 200 }
+      );
+    };
+
+    const out = await translateSrt({
+      rawSrt: srt,
+      targetLang: "Turkish",
+      aiProvider: "gemini",
+      geminiApiKey: "gm-key",
+      deepseekApiKey: "sk-key",
+      fetchImpl: mockFetch,
+    });
+    assert.match(out, /Merhaba/);
+    assert.ok(calledUrls.some((u) => u.includes("generativelanguage.googleapis.com")));
+    assert.ok(calledUrls.some((u) => u.includes("api.deepseek.com")));
   });
 });

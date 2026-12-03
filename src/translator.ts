@@ -1,3 +1,4 @@
+import type { AiProvider } from "./config.ts";
 import { chunkCues, parseSrt, serializeSrt, type SrtCue } from "./srt.ts";
 
 export interface TranslateOptions {
@@ -9,7 +10,28 @@ export interface TranslateOptions {
   fetchImpl?: typeof fetch;
 }
 
-interface DeepSeekItem {
+export interface MultiProviderTranslateOptions {
+  rawSrt: string;
+  targetLang: string;
+  aiProvider: AiProvider;
+  geminiApiKey?: string;
+  geminiModel?: string;
+  deepseekApiKey?: string;
+  batchSize?: number;
+  concurrency?: number;
+  fetchImpl?: typeof fetch;
+}
+
+interface ProviderTarget {
+  name: AiProvider;
+  endpoint: string;
+  model: string;
+  apiKey: string;
+  defaultBatchSize: number;
+  defaultConcurrency: number;
+}
+
+interface LlmItem {
   id: number;
   t: string;
 }
@@ -32,11 +54,11 @@ function stripJsonFences(raw: string): string {
 async function translateBatchOnce(
   batch: IndexedCue[],
   targetLang: string,
-  apiKey: string,
+  target: ProviderTarget,
   fetchImpl: typeof fetch
 ): Promise<Map<number, string>> {
   const payload = {
-    model: "deepseek-chat",
+    model: target.model,
     temperature: 0.2,
     max_tokens: 8192,
     response_format: { type: "json_object" },
@@ -57,21 +79,21 @@ async function translateBatchOnce(
     ],
   };
 
-  const res = await fetchImpl("https://api.deepseek.com/v1/chat/completions", {
+  const res = await fetchImpl(target.endpoint, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      Authorization: `Bearer ${apiKey}`,
+      Authorization: `Bearer ${target.apiKey}`,
     },
     body: JSON.stringify(payload),
     signal: AbortSignal.timeout(30000),
   });
 
-  if (res.status === 401 || res.status === 402 || res.status === 403) {
-    throw new NonRetryableError(`DeepSeek API auth/billing error: ${res.status}`);
+  if (res.status === 401 || res.status === 402 || res.status === 403 || res.status === 429) {
+    throw new NonRetryableError(`${target.name} API error: ${res.status}`);
   }
   if (!res.ok) {
-    throw new Error(`DeepSeek API error: ${res.status}`);
+    throw new Error(`${target.name} API error: ${res.status}`);
   }
 
   const data = (await res.json()) as {
@@ -79,12 +101,12 @@ async function translateBatchOnce(
   };
   const content = data?.choices?.[0]?.message?.content;
   if (!content) {
-    throw new Error("DeepSeek returned empty content");
+    throw new Error(`${target.name} returned empty content`);
   }
 
-  const parsed = JSON.parse(stripJsonFences(content)) as { items?: DeepSeekItem[] };
+  const parsed = JSON.parse(stripJsonFences(content)) as { items?: LlmItem[] };
   if (!Array.isArray(parsed?.items)) {
-    throw new Error("DeepSeek JSON missing items array");
+    throw new Error(`${target.name} JSON missing items array`);
   }
 
   const map = new Map<number, string>();
@@ -96,7 +118,7 @@ async function translateBatchOnce(
 
   for (const b of batch) {
     if (!map.has(b.pos)) {
-      throw new Error(`DeepSeek JSON missing cue id ${b.pos}`);
+      throw new Error(`${target.name} JSON missing cue id ${b.pos}`);
     }
   }
 
@@ -106,15 +128,15 @@ async function translateBatchOnce(
 async function translateBatchWithRetry(
   batch: IndexedCue[],
   targetLang: string,
-  apiKey: string,
+  target: ProviderTarget,
   fetchImpl: typeof fetch
 ): Promise<{ map: Map<number, string>; succeeded: boolean }> {
   try {
-    return { map: await translateBatchOnce(batch, targetLang, apiKey, fetchImpl), succeeded: true };
+    return { map: await translateBatchOnce(batch, targetLang, target, fetchImpl), succeeded: true };
   } catch (err) {
     if (err instanceof NonRetryableError) throw err;
     try {
-      return { map: await translateBatchOnce(batch, targetLang, apiKey, fetchImpl), succeeded: true };
+      return { map: await translateBatchOnce(batch, targetLang, target, fetchImpl), succeeded: true };
     } catch (retryErr) {
       if (retryErr instanceof NonRetryableError) throw retryErr;
       return { map: new Map(), succeeded: false };
@@ -122,13 +144,16 @@ async function translateBatchWithRetry(
   }
 }
 
-export async function translateSrtWithDeepSeek(opts: TranslateOptions): Promise<string> {
-  const cues = parseSrt(opts.rawSrt);
-  if (cues.length === 0) return opts.rawSrt;
-
-  const batchSize = opts.batchSize ?? 80;
-  const concurrency = Math.max(1, opts.concurrency ?? 6);
-  const fetchImpl = opts.fetchImpl ?? fetch;
+async function runWithTarget(
+  cues: SrtCue[],
+  targetLang: string,
+  target: ProviderTarget,
+  batchSizeOverride: number | undefined,
+  concurrencyOverride: number | undefined,
+  fetchImpl: typeof fetch
+): Promise<string> {
+  const batchSize = batchSizeOverride ?? target.defaultBatchSize;
+  const concurrency = Math.max(1, concurrencyOverride ?? target.defaultConcurrency);
 
   const cueChunks = chunkCues(cues, batchSize);
   let globalPos = 1;
@@ -144,12 +169,7 @@ export async function translateSrtWithDeepSeek(opts: TranslateOptions): Promise<
       const idx = cursor;
       cursor += 1;
       if (idx >= batches.length) break;
-      results[idx] = await translateBatchWithRetry(
-        batches[idx],
-        opts.targetLang,
-        opts.apiKey,
-        fetchImpl
-      );
+      results[idx] = await translateBatchWithRetry(batches[idx], targetLang, target, fetchImpl);
     }
   }
 
@@ -166,7 +186,7 @@ export async function translateSrtWithDeepSeek(opts: TranslateOptions): Promise<
   }
 
   if (!anySucceeded && translatedByPos.size === 0) {
-    throw new Error("Translation failed for all batches");
+    throw new Error(`Translation failed for all batches (${target.name})`);
   }
 
   const merged: SrtCue[] = cues.map((cue, idx) => ({
@@ -176,4 +196,72 @@ export async function translateSrtWithDeepSeek(opts: TranslateOptions): Promise<
   }));
 
   return serializeSrt(merged);
+}
+
+export async function translateSrt(opts: MultiProviderTranslateOptions): Promise<string> {
+  const cues = parseSrt(opts.rawSrt);
+  if (cues.length === 0) return opts.rawSrt;
+
+  const fetchImpl = opts.fetchImpl ?? fetch;
+
+  const geminiTarget: ProviderTarget | null = opts.geminiApiKey
+    ? {
+        name: "gemini",
+        endpoint: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+        model: opts.geminiModel || "gemini-2.5-flash",
+        apiKey: opts.geminiApiKey,
+        defaultBatchSize: 120,
+        defaultConcurrency: 3,
+      }
+    : null;
+
+  const deepseekTarget: ProviderTarget | null = opts.deepseekApiKey
+    ? {
+        name: "deepseek",
+        endpoint: "https://api.deepseek.com/v1/chat/completions",
+        model: "deepseek-chat",
+        apiKey: opts.deepseekApiKey,
+        defaultBatchSize: 80,
+        defaultConcurrency: 6,
+      }
+    : null;
+
+  const ordered =
+    opts.aiProvider === "deepseek"
+      ? [deepseekTarget, geminiTarget].filter((t): t is ProviderTarget => t !== null)
+      : [geminiTarget, deepseekTarget].filter((t): t is ProviderTarget => t !== null);
+
+  if (ordered.length === 0) {
+    throw new Error("No AI API key configured");
+  }
+
+  let lastErr: unknown;
+  for (const target of ordered) {
+    try {
+      return await runWithTarget(
+        cues,
+        opts.targetLang,
+        target,
+        opts.batchSize,
+        opts.concurrency,
+        fetchImpl
+      );
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+
+  throw lastErr instanceof Error ? lastErr : new Error("Translation failed");
+}
+
+export async function translateSrtWithDeepSeek(opts: TranslateOptions): Promise<string> {
+  return translateSrt({
+    rawSrt: opts.rawSrt,
+    targetLang: opts.targetLang,
+    aiProvider: "deepseek",
+    deepseekApiKey: opts.apiKey,
+    batchSize: opts.batchSize,
+    concurrency: opts.concurrency,
+    fetchImpl: opts.fetchImpl,
+  });
 }

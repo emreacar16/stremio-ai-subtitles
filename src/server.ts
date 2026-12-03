@@ -5,7 +5,7 @@ import { resolveConfig, type AppEnvConfig } from "./config.ts";
 import { makeCacheKey, type TranslationCache } from "./cache.ts";
 import { parseSrt } from "./srt.ts";
 import { fetchUpstreamSubtitles, parseExtraString, scoreAndRankSubtitles, toIso639_2 } from "./subtitles.ts";
-import { translateSrtWithDeepSeek } from "./translator.ts";
+import { translateSrt } from "./translator.ts";
 
 const MAX_SRT_BYTES = 2 * 1024 * 1024;
 
@@ -102,7 +102,16 @@ function renderConfigureHtml(): string {
 <body>
   <div class="card">
     <h1>DeepSeek AI Subtitles</h1>
-    <p>Boş bırakılan alanlar sunucudaki <code>.env</code> varsayılanlarını kullanır.</p>
+    <p>Boş bırakılan alanlar sunucudaki <code>.env</code> varsayılanlarını kullanır (öncelik: Gemini, yedek: DeepSeek).</p>
+    <label>Birincil AI Sağlayıcı
+      <select id="provider">
+        <option value="gemini" selected>Gemini (Önerilen)</option>
+        <option value="deepseek">DeepSeek</option>
+      </select>
+    </label>
+    <label>Gemini API Key (opsiyonel)
+      <input id="geminiKey" type="password" placeholder="AIza..." />
+    </label>
     <label>DeepSeek API Key (opsiyonel)
       <input id="key" type="password" placeholder="sk-..." />
     </label>
@@ -125,8 +134,12 @@ function renderConfigureHtml(): string {
     }
     document.getElementById("gen").addEventListener("click", () => {
       const cfg = {};
+      const provider = document.getElementById("provider").value;
+      const geminiKey = document.getElementById("geminiKey").value.trim();
       const key = document.getElementById("key").value.trim();
       const lang = document.getElementById("lang").value.trim();
+      if (provider && provider !== "gemini") cfg.aiProvider = provider;
+      if (geminiKey) cfg.geminiApiKey = geminiKey;
       if (key) cfg.deepseekApiKey = key;
       if (lang) cfg.targetLang = lang;
       const host = location.host;
@@ -236,8 +249,8 @@ export function createApp(deps: ServerDeps): express.Express {
         ? req.query.lang.trim().slice(0, 40)
         : resolved.targetLang;
 
-    if (!resolved.deepseekApiKey) {
-      res.status(500).json({ error: "DEEPSEEK_API_KEY is not configured" });
+    if (!resolved.geminiApiKey && !resolved.deepseekApiKey) {
+      res.status(500).json({ error: "No AI API key configured (GEMINI_API_KEY or DEEPSEEK_API_KEY)" });
       return;
     }
 
@@ -262,10 +275,13 @@ export function createApp(deps: ServerDeps): express.Express {
         if (parseSrt(rawSrt).length === 0) {
           throw new Error("Upstream response is not a valid SRT file");
         }
-        return translateSrtWithDeepSeek({
+        return translateSrt({
           rawSrt,
           targetLang,
-          apiKey: resolved.deepseekApiKey,
+          aiProvider: resolved.aiProvider,
+          geminiApiKey: resolved.geminiApiKey,
+          geminiModel: resolved.geminiModel,
+          deepseekApiKey: resolved.deepseekApiKey,
           fetchImpl,
         });
       });

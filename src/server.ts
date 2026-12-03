@@ -1,0 +1,201 @@
+import express, { type Request, type Response } from "express";
+import { resolveConfig, type AppEnvConfig } from "./config.ts";
+import { makeCacheKey, type TranslationCache } from "./cache.ts";
+import { fetchUpstreamSubtitles, parseExtraString, scoreAndRankSubtitles } from "./subtitles.ts";
+import { translateSrtWithDeepSeek } from "./translator.ts";
+
+export interface ServerDeps {
+  envConfig: AppEnvConfig;
+  cache: TranslationCache;
+  fetchImpl?: typeof fetch;
+}
+
+const MANIFEST_BASE = {
+  id: "community.deepseek.subtitles",
+  version: "1.0.0",
+  name: "DeepSeek AI Subtitles",
+  description: "Fetch SRT subtitles and translate them on-demand with DeepSeek AI.",
+  resources: ["subtitles"],
+  types: ["movie", "series"],
+  idPrefixes: ["tt"],
+  catalogs: [],
+  behaviorHints: {
+    configurable: true,
+    configurationRequired: false,
+  },
+};
+
+function renderConfigureHtml(): string {
+  return `<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>DeepSeek AI Subtitles — Stremio</title>
+  <style>
+    body{font-family:system-ui,-apple-system,sans-serif;background:#0f172a;color:#e2e8f0;display:flex;justify-content:center;padding:40px 16px;margin:0}
+    .card{max-width:460px;width:100%;background:#1e293b;border:1px solid #334155;border-radius:12px;padding:24px}
+    h1{margin:0 0 8px;font-size:20px}
+    p{margin:0 0 20px;color:#94a3b8;font-size:14px}
+    label{display:block;margin-bottom:14px;font-size:13px;color:#cbd5e1}
+    input,select{width:100%;box-sizing:border-box;margin-top:6px;padding:10px 12px;border-radius:8px;border:1px solid #475569;background:#0f172a;color:#f8fafc;font-size:14px}
+    button,a.btn{display:inline-block;width:100%;text-align:center;box-sizing:border-box;padding:11px 14px;border-radius:8px;border:0;background:#3b82f6;color:#fff;font-weight:600;font-size:14px;cursor:pointer;text-decoration:none;margin-top:8px}
+    a.btn.secondary{background:#334155}
+    .out{margin-top:16px;word-break:break-all;font-size:12px;color:#94a3b8}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>DeepSeek AI Subtitles</h1>
+    <p>Boş bırakılan alanlar sunucudaki <code>.env</code> varsayılanlarını kullanır.</p>
+    <label>DeepSeek API Key (opsiyonel)
+      <input id="key" type="password" placeholder="sk-..." />
+    </label>
+    <label>Hedef Dil
+      <input id="lang" type="text" value="Turkish" placeholder="Turkish" />
+    </label>
+    <button id="gen" type="button">Stremio Kurulum Linki Üret</button>
+    <div id="links" style="display:none">
+      <a id="stremioLink" class="btn" href="#">Stremio'da Aç & Kur</a>
+      <a id="manifestLink" class="btn secondary" href="#" target="_blank">Manifest JSON</a>
+      <div id="urlText" class="out"></div>
+    </div>
+  </div>
+  <script>
+    function toBase64Url(str){
+      const bytes = new TextEncoder().encode(str);
+      let bin = "";
+      bytes.forEach(b => bin += String.fromCharCode(b));
+      return btoa(bin).replace(/\\+/g,"-").replace(/\\//g,"_").replace(/=+$/,"");
+    }
+    document.getElementById("gen").addEventListener("click", () => {
+      const cfg = {};
+      const key = document.getElementById("key").value.trim();
+      const lang = document.getElementById("lang").value.trim();
+      if (key) cfg.deepseekApiKey = key;
+      if (lang) cfg.targetLang = lang;
+      const host = location.host;
+      const proto = location.protocol;
+      const hasCfg = Object.keys(cfg).length > 0;
+      const path = hasCfg ? "/" + toBase64Url(JSON.stringify(cfg)) + "/manifest.json" : "/manifest.json";
+      const httpUrl = proto + "//" + host + path;
+      const stremioUrl = "stremio://" + host + path;
+      document.getElementById("stremioLink").href = stremioUrl;
+      document.getElementById("manifestLink").href = httpUrl;
+      document.getElementById("urlText").textContent = httpUrl;
+      document.getElementById("links").style.display = "block";
+    });
+  </script>
+</body>
+</html>`;
+}
+
+export function createApp(deps: ServerDeps): express.Express {
+  const app = express();
+  const fetchImpl = deps.fetchImpl ?? fetch;
+
+  app.use((_req, res, next) => {
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    res.setHeader("Access-Control-Allow-Headers", "*");
+    next();
+  });
+
+  app.get("/", (_req, res) => {
+    res.redirect("/configure");
+  });
+
+  app.get("/configure", (_req, res) => {
+    res.type("html").send(renderConfigureHtml());
+  });
+
+  const handleManifest = (req: Request, res: Response) => {
+    const configToken = typeof req.params.config === "string" ? req.params.config : undefined;
+    const cfg = resolveConfig(deps.envConfig, configToken);
+    res.json({
+      ...MANIFEST_BASE,
+      name: `DeepSeek AI Subtitles (${cfg.targetLang})`,
+    });
+  };
+
+  app.get("/manifest.json", handleManifest);
+  app.get("/:config/manifest.json", handleManifest);
+
+  const handleSubtitles = async (req: Request, res: Response) => {
+    const configToken = typeof req.params.config === "string" ? req.params.config : undefined;
+    const type = String(req.params.type ?? "");
+    const id = String(req.params.id ?? "").replace(/\.json$/, "");
+    const extraRaw = typeof req.params.extra === "string" ? req.params.extra.replace(/\.json$/, "") : undefined;
+
+    const cfg = resolveConfig(deps.envConfig, configToken);
+    const extra = parseExtraString(extraRaw);
+    const upstream = await fetchUpstreamSubtitles(deps.envConfig.upstreamUrl, type, id, extraRaw, fetchImpl);
+    const ranked = scoreAndRankSubtitles(upstream, extra, 5);
+
+    const origin = `${req.protocol}://${req.get("host")}`;
+    const subtitles = ranked.map((item, idx) => {
+      const qs = new URLSearchParams({
+        url: item.url,
+        lang: cfg.targetLang,
+      });
+      if (configToken) qs.set("cfg", configToken);
+      return {
+        id: `deepseek-${idx}-${item.id}`,
+        lang: cfg.targetLang,
+        url: `${origin}/translate?${qs.toString()}`,
+        SubFileName: item.label,
+      };
+    });
+
+    res.json({ subtitles });
+  };
+
+  app.get("/subtitles/:type/:id/:extra.json", handleSubtitles);
+  app.get("/subtitles/:type/:id.json", handleSubtitles);
+  app.get("/:config/subtitles/:type/:id/:extra.json", handleSubtitles);
+  app.get("/:config/subtitles/:type/:id.json", handleSubtitles);
+
+  app.get("/translate", async (req: Request, res: Response) => {
+    const sourceUrl = typeof req.query.url === "string" ? req.query.url.trim() : "";
+    if (!sourceUrl.startsWith("http://") && !sourceUrl.startsWith("https://")) {
+      res.status(400).json({ error: "Valid http/https url query parameter is required" });
+      return;
+    }
+
+    const cfgToken = typeof req.query.cfg === "string" ? req.query.cfg : undefined;
+    const resolved = resolveConfig(deps.envConfig, cfgToken);
+    const targetLang =
+      typeof req.query.lang === "string" && req.query.lang.trim()
+        ? req.query.lang.trim()
+        : resolved.targetLang;
+
+    if (!resolved.deepseekApiKey) {
+      res.status(500).json({ error: "DEEPSEEK_API_KEY is not configured" });
+      return;
+    }
+
+    try {
+      const cacheKey = makeCacheKey(sourceUrl, targetLang);
+      const translatedSrt = await deps.cache.getOrCreate(cacheKey, async () => {
+        const subRes = await fetchImpl(sourceUrl, { signal: AbortSignal.timeout(10000) });
+        if (!subRes.ok) {
+          throw new Error(`Failed to fetch source SRT: ${subRes.status}`);
+        }
+        const rawSrt = await subRes.text();
+        return translateSrtWithDeepSeek({
+          rawSrt,
+          targetLang,
+          apiKey: resolved.deepseekApiKey,
+          fetchImpl,
+        });
+      });
+
+      res.setHeader("Content-Type", "text/plain; charset=utf-8");
+      res.status(200).send(translatedSrt);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Translation failed";
+      res.status(502).json({ error: message });
+    }
+  });
+
+  return app;
+}

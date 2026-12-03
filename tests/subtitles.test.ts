@@ -1,0 +1,44 @@
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { parseExtraString, scoreAndRankSubtitles, fetchUpstreamSubtitles } from "../src/subtitles.ts";
+
+describe("subtitles", () => {
+  it("parses Stremio extra string", () => {
+    const extra = parseExtraString(
+      "videoHash=abc123&videoSize=1024&filename=Severance.S02E01.1080p.WEB-ETHEL.mkv"
+    );
+    assert.equal(extra.videoHash, "abc123");
+    assert.equal(extra.videoSize, "1024");
+    assert.equal(extra.filename, "Severance.S02E01.1080p.WEB-ETHEL.mkv");
+  });
+
+  it("ranks hash match above release match above popularity and prefers English", () => {
+    const items = [
+      { id: "1", url: "https://s/pop.srt", lang: "eng", SubFileName: "Movie.2024.BluRay.srt" },
+      { id: "2", url: "https://s/rel.srt", lang: "eng", SubFileName: "Severance.S02E01.1080p.WEB-ETHEL.srt" },
+      { id: "3", url: "https://s/hash.srt", lang: "eng", MovieHash: "abc123" },
+      { id: "4", url: "https://s/spa.srt", lang: "spa", SubFileName: "Severance.S02E01.WEB-ETHEL.srt" },
+    ];
+    const ranked = scoreAndRankSubtitles(
+      items,
+      { videoHash: "abc123", filename: "Severance.S02E01.1080p.WEB-ETHEL.mkv" },
+      5
+    );
+    assert.equal(ranked[0].url, "https://s/hash.srt");
+    assert.match(ranked[0].label, /Hash Eşleşti/);
+    assert.equal(ranked[1].url, "https://s/rel.srt");
+    assert.match(ranked[1].label, /Release Eşleşti/);
+    assert.ok(ranked.every((r) => r.lang === "eng"));
+  });
+
+  it("fetches upstream subtitles and returns empty array on non-ok response", async () => {
+    const okFetch: typeof fetch = async () =>
+      new Response(JSON.stringify({ subtitles: [{ id: "1", url: "https://s/1.srt", lang: "eng" }] }), { status: 200 });
+    const res = await fetchUpstreamSubtitles("https://opensubtitles-v3.strem.io", "movie", "tt1234567", undefined, okFetch);
+    assert.equal(res.length, 1);
+
+    const failFetch: typeof fetch = async () => new Response("err", { status: 502 });
+    const empty = await fetchUpstreamSubtitles("https://opensubtitles-v3.strem.io", "movie", "tt1234567", undefined, failFetch);
+    assert.deepEqual(empty, []);
+  });
+});

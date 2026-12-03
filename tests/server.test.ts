@@ -12,7 +12,7 @@ describe("server", () => {
       if (u.includes("opensubtitles-v3.strem.io")) {
         return new Response(
           JSON.stringify({
-            subtitles: [{ id: "1", url: "https://subs.test/a.srt", lang: "eng", MovieHash: "h1" }],
+            subtitles: [{ id: "1", url: "https://subs.test/a.srt", lang: "eng", m: "h", movieReleaseName: "Matrix.1999.1080p.BluRay" }],
           }),
           { status: 200 }
         );
@@ -45,8 +45,9 @@ describe("server", () => {
       assert.match(await cfgPage.text(), /DeepSeek/);
 
       const subs = await fetch(`http://127.0.0.1:${port}/subtitles/movie/tt1234567/videoHash=h1.json`);
-      const subsJson = (await subs.json()) as { subtitles: Array<{ url: string }> };
+      const subsJson = (await subs.json()) as { subtitles: Array<{ url: string; lang: string }> };
       assert.equal(subsJson.subtitles.length, 1);
+      assert.match(subsJson.subtitles[0].lang, /Matrix\.1999\.1080p\.BluRay/);
 
       const srtRes = await fetch(subsJson.subtitles[0].url);
       assert.equal(srtRes.status, 200);

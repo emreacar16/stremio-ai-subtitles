@@ -14,9 +14,9 @@ describe("subtitles", () => {
 
   it("ranks hash match above release match above popularity and prefers English", () => {
     const items = [
-      { id: "1", url: "https://s/pop.srt", lang: "eng", SubFileName: "Movie.2024.BluRay.srt" },
-      { id: "2", url: "https://s/rel.srt", lang: "eng", SubFileName: "Severance.S02E01.1080p.WEB-ETHEL.srt" },
-      { id: "3", url: "https://s/hash.srt", lang: "eng", MovieHash: "abc123" },
+      { id: "1", url: "https://s/pop.srt", lang: "eng", movieReleaseName: "Movie.2024.BluRay.x264" },
+      { id: "2", url: "https://s/rel.srt", lang: "eng", subtitleFileName: "Severance.S02E01.1080p.WEB-ETHEL.srt" },
+      { id: "3", url: "https://s/hash.srt", lang: "eng", m: "h", movieReleaseName: "Severance.S02E01.1080p.WEB-ETHEL" },
       { id: "4", url: "https://s/spa.srt", lang: "spa", SubFileName: "Severance.S02E01.WEB-ETHEL.srt" },
     ];
     const ranked = scoreAndRankSubtitles(
@@ -26,6 +26,7 @@ describe("subtitles", () => {
     );
     assert.equal(ranked[0].url, "https://s/hash.srt");
     assert.match(ranked[0].label, /Hash Eşleşti/);
+    assert.match(ranked[0].releaseName ?? "", /Severance\.S02E01\.1080p\.WEB-ETHEL/);
     assert.equal(ranked[1].url, "https://s/rel.srt");
     assert.match(ranked[1].label, /Release Eşleşti/);
     assert.ok(ranked.every((r) => r.lang === "eng"));

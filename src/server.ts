@@ -202,11 +202,19 @@ export function createApp(deps: ServerDeps): express.Express {
         lang: cfg.targetLang,
       });
       if (configToken) qs.set("cfg", configToken);
+      const displayLang = [
+        cfg.targetLang,
+        item.label.replace(/^AI • /, ""),
+        item.releaseName,
+        item.fps,
+      ]
+        .filter(Boolean)
+        .join(" • ");
       return {
         id: `deepseek-${idx}-${item.id}`,
-        lang: cfg.targetLang,
+        lang: displayLang,
         url: `${origin}/translate?${qs.toString()}`,
-        SubFileName: item.label,
+        SubFileName: item.releaseName || item.label,
       };
     });
 

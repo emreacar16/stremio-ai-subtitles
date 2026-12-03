@@ -4,6 +4,10 @@ export interface UpstreamSubtitle {
   lang: string;
   SubFileName?: string;
   MovieHash?: string;
+  subtitleFileName?: string;
+  movieReleaseName?: string;
+  m?: string;
+  fpsMilli?: number;
 }
 
 export interface SubtitleExtra {
@@ -17,6 +21,8 @@ export interface RankedSubtitle {
   url: string;
   lang: string;
   label: string;
+  releaseName?: string;
+  fps?: string;
   score: number;
 }
 
@@ -77,11 +83,33 @@ export function scoreAndRankSubtitles(
     let score = Math.max(0, 50 - idx);
     let reason = `Aday #${idx + 1}`;
 
-    if (extra.videoHash && item.MovieHash && item.MovieHash.toLowerCase() === extra.videoHash.toLowerCase()) {
+    const releaseName =
+      item.movieReleaseName?.trim() ||
+      item.subtitleFileName?.trim() ||
+      item.SubFileName?.trim() ||
+      undefined;
+
+    const isHashMatch =
+      item.m === "h" ||
+      Boolean(
+        extra.videoHash &&
+          item.MovieHash &&
+          item.MovieHash.toLowerCase() === extra.videoHash.toLowerCase()
+      );
+
+    if (isHashMatch) {
       score += 1000;
       reason = "Hash Eşleşti";
     } else if (targetTokens.size > 0) {
-      const candidateTokens = tokenizeRelease(item.SubFileName || item.url);
+      const candidateText = [
+        item.movieReleaseName,
+        item.subtitleFileName,
+        item.SubFileName,
+        item.url,
+      ]
+        .filter(Boolean)
+        .join(" ");
+      const candidateTokens = tokenizeRelease(candidateText);
       let matches = 0;
       for (const tok of targetTokens) {
         if (candidateTokens.has(tok)) matches += 1;
@@ -92,11 +120,18 @@ export function scoreAndRankSubtitles(
       }
     }
 
+    const fps =
+      typeof item.fpsMilli === "number" && item.fpsMilli > 0
+        ? `${(item.fpsMilli / 1000).toFixed(2).replace(/\.00$/, "")}fps`
+        : undefined;
+
     return {
       id: item.id || `sub-${idx}`,
       url: item.url,
       lang: item.lang,
       label: `AI • ${reason}`,
+      releaseName,
+      fps,
       score,
     };
   });

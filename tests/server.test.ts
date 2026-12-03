@@ -45,9 +45,10 @@ describe("server", () => {
       assert.match(await cfgPage.text(), /DeepSeek/);
 
       const subs = await fetch(`http://127.0.0.1:${port}/subtitles/movie/tt1234567/videoHash=h1.json`);
-      const subsJson = (await subs.json()) as { subtitles: Array<{ url: string; lang: string }> };
+      const subsJson = (await subs.json()) as { subtitles: Array<{ url: string; lang: string; movieReleaseName?: string }> };
       assert.equal(subsJson.subtitles.length, 1);
-      assert.match(subsJson.subtitles[0].lang, /Matrix\.1999\.1080p\.BluRay/);
+      assert.equal(subsJson.subtitles[0].lang, "tur");
+      assert.equal(subsJson.subtitles[0].movieReleaseName, "Matrix.1999.1080p.BluRay");
 
       const srtRes = await fetch(subsJson.subtitles[0].url);
       assert.equal(srtRes.status, 200);

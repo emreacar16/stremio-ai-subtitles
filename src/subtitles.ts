@@ -1,3 +1,40 @@
+const LANG_TO_ISO639_2: Record<string, string> = {
+  turkish: "tur",
+  "türkçe": "tur",
+  tr: "tur",
+  tur: "tur",
+  english: "eng",
+  en: "eng",
+  eng: "eng",
+  german: "deu",
+  deutsch: "deu",
+  de: "deu",
+  deu: "deu",
+  french: "fra",
+  fr: "fra",
+  fra: "fra",
+  spanish: "spa",
+  es: "spa",
+  spa: "spa",
+  italian: "ita",
+  it: "ita",
+  ita: "ita",
+  portuguese: "por",
+  pt: "por",
+  por: "por",
+  russian: "rus",
+  ru: "rus",
+  rus: "rus",
+  arabic: "ara",
+  ar: "ara",
+  ara: "ara",
+};
+
+export function toIso639_2(lang: string): string {
+  const key = lang.trim().toLowerCase();
+  return LANG_TO_ISO639_2[key] ?? lang.trim();
+}
+
 export interface UpstreamSubtitle {
   id: string;
   url: string;

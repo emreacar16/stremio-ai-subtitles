@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { parseExtraString, scoreAndRankSubtitles, fetchUpstreamSubtitles } from "../src/subtitles.ts";
+import { parseExtraString, scoreAndRankSubtitles, fetchUpstreamSubtitles, toIso639_2 } from "../src/subtitles.ts";
 
 describe("subtitles", () => {
   it("parses Stremio extra string preserving + in filenames", () => {
@@ -41,5 +41,12 @@ describe("subtitles", () => {
     const failFetch: typeof fetch = async () => new Response("err", { status: 502 });
     const empty = await fetchUpstreamSubtitles("https://opensubtitles-v3.strem.io", "movie", "tt1234567", undefined, failFetch);
     assert.deepEqual(empty, []);
+  });
+
+  it("maps target language names to ISO 639-2 codes for Stremio", () => {
+    assert.equal(toIso639_2("Turkish"), "tur");
+    assert.equal(toIso639_2("German"), "deu");
+    assert.equal(toIso639_2("English"), "eng");
+    assert.equal(toIso639_2("tur"), "tur");
   });
 });

@@ -4,7 +4,7 @@ import express, { type NextFunction, type Request, type Response } from "express
 import { resolveConfig, type AppEnvConfig } from "./config.ts";
 import { makeCacheKey, type TranslationCache } from "./cache.ts";
 import { parseSrt } from "./srt.ts";
-import { fetchUpstreamSubtitles, parseExtraString, scoreAndRankSubtitles } from "./subtitles.ts";
+import { fetchUpstreamSubtitles, parseExtraString, scoreAndRankSubtitles, toIso639_2 } from "./subtitles.ts";
 import { translateSrtWithDeepSeek } from "./translator.ts";
 
 const MAX_SRT_BYTES = 2 * 1024 * 1024;
@@ -196,25 +196,19 @@ export function createApp(deps: ServerDeps): express.Express {
 
     const host = req.get("host");
     const origin = host ? `${req.protocol}://${host}` : `http://127.0.0.1:${deps.envConfig.port}`;
+    const isoLang = toIso639_2(cfg.targetLang);
     const subtitles = ranked.map((item, idx) => {
       const qs = new URLSearchParams({
         url: item.url,
         lang: cfg.targetLang,
       });
       if (configToken) qs.set("cfg", configToken);
-      const displayLang = [
-        cfg.targetLang,
-        item.label.replace(/^AI • /, ""),
-        item.releaseName,
-        item.fps,
-      ]
-        .filter(Boolean)
-        .join(" • ");
       return {
         id: `deepseek-${idx}-${item.id}`,
-        lang: displayLang,
+        lang: isoLang,
         url: `${origin}/translate?${qs.toString()}`,
         SubFileName: item.releaseName || item.label,
+        ...(item.releaseName ? { movieReleaseName: item.releaseName } : {}),
       };
     });
 

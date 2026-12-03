@@ -22,11 +22,18 @@ export interface RankedSubtitle {
 
 export function parseExtraString(extra?: string): SubtitleExtra {
   if (!extra) return {};
-  const params = new URLSearchParams(extra);
+  const map = new Map<string, string>();
+  for (const part of extra.split("&")) {
+    const eq = part.indexOf("=");
+    if (eq === -1) continue;
+    const key = part.slice(0, eq).trim();
+    const val = part.slice(eq + 1);
+    if (key && val) map.set(key, val);
+  }
   return {
-    videoHash: params.get("videoHash") || undefined,
-    videoSize: params.get("videoSize") || undefined,
-    filename: params.get("filename") || undefined,
+    videoHash: map.get("videoHash") || undefined,
+    videoSize: map.get("videoSize") || undefined,
+    filename: map.get("filename") || undefined,
   };
 }
 
@@ -45,12 +52,22 @@ function isEnglish(lang: string): boolean {
   return l === "eng" || l === "en" || l === "english";
 }
 
+function isHttpUrl(raw: unknown): raw is string {
+  if (typeof raw !== "string") return false;
+  try {
+    const u = new URL(raw);
+    return u.protocol === "http:" || u.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
 export function scoreAndRankSubtitles(
   items: UpstreamSubtitle[],
   extra: SubtitleExtra,
   limit = 5
 ): RankedSubtitle[] {
-  const valid = items.filter((item) => item && typeof item.url === "string" && item.url.startsWith("http"));
+  const valid = items.filter((item) => item && isHttpUrl(item.url));
   const englishItems = valid.filter((item) => isEnglish(item.lang));
   const pool = englishItems.length > 0 ? englishItems : valid;
 

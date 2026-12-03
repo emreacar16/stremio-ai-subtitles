@@ -3,13 +3,13 @@ import assert from "node:assert/strict";
 import { parseExtraString, scoreAndRankSubtitles, fetchUpstreamSubtitles } from "../src/subtitles.ts";
 
 describe("subtitles", () => {
-  it("parses Stremio extra string", () => {
+  it("parses Stremio extra string preserving + in filenames", () => {
     const extra = parseExtraString(
-      "videoHash=abc123&videoSize=1024&filename=Severance.S02E01.1080p.WEB-ETHEL.mkv"
+      "videoHash=abc123&videoSize=1024&filename=Severance.S02E01.1080p+WEB-ETHEL.mkv"
     );
     assert.equal(extra.videoHash, "abc123");
     assert.equal(extra.videoSize, "1024");
-    assert.equal(extra.filename, "Severance.S02E01.1080p.WEB-ETHEL.mkv");
+    assert.equal(extra.filename, "Severance.S02E01.1080p+WEB-ETHEL.mkv");
   });
 
   it("ranks hash match above release match above popularity and prefers English", () => {

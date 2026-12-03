@@ -14,8 +14,23 @@ interface DeepSeekItem {
   t: string;
 }
 
+interface IndexedCue {
+  pos: number;
+  cue: SrtCue;
+}
+
+class NonRetryableError extends Error {}
+
+function stripJsonFences(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith("```")) {
+    return trimmed.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "").trim();
+  }
+  return trimmed;
+}
+
 async function translateBatchOnce(
-  batch: SrtCue[],
+  batch: IndexedCue[],
   targetLang: string,
   apiKey: string,
   fetchImpl: typeof fetch
@@ -23,6 +38,7 @@ async function translateBatchOnce(
   const payload = {
     model: "deepseek-chat",
     temperature: 0.2,
+    max_tokens: 8192,
     response_format: { type: "json_object" },
     messages: [
       {
@@ -30,12 +46,12 @@ async function translateBatchOnce(
         content:
           `You are a professional subtitle translator. Translate every subtitle item's "t" field into natural, idiomatic ${targetLang}. ` +
           `Preserve HTML tags (like <i>, <b>) and line breaks (\\n). ` +
-          `Return ONLY valid JSON matching {"items": [{"id": number, "t": string}]} with the exact same "id" values.`,
+          `Return ONLY valid JSON matching {"items": [{"id": number, "t": string}]} with every exact "id" value.`,
       },
       {
         role: "user",
         content: JSON.stringify({
-          items: batch.map((c) => ({ id: c.index, t: c.text })),
+          items: batch.map((b) => ({ id: b.pos, t: b.cue.text })),
         }),
       },
     ],
@@ -51,6 +67,9 @@ async function translateBatchOnce(
     signal: AbortSignal.timeout(30000),
   });
 
+  if (res.status === 401 || res.status === 402 || res.status === 403) {
+    throw new NonRetryableError(`DeepSeek API auth/billing error: ${res.status}`);
+  }
   if (!res.ok) {
     throw new Error(`DeepSeek API error: ${res.status}`);
   }
@@ -63,33 +82,42 @@ async function translateBatchOnce(
     throw new Error("DeepSeek returned empty content");
   }
 
-  const parsed = JSON.parse(content) as { items?: DeepSeekItem[] };
+  const parsed = JSON.parse(stripJsonFences(content)) as { items?: DeepSeekItem[] };
   if (!Array.isArray(parsed?.items)) {
     throw new Error("DeepSeek JSON missing items array");
   }
 
   const map = new Map<number, string>();
   for (const item of parsed.items) {
-    if (typeof item?.id === "number" && typeof item?.t === "string") {
-      map.set(item.id, item.t);
+    if (typeof item?.id === "number" && typeof item?.t === "string" && item.t.trim() !== "") {
+      map.set(item.id, item.t.replace(/\n{2,}/g, "\n"));
     }
   }
+
+  for (const b of batch) {
+    if (!map.has(b.pos)) {
+      throw new Error(`DeepSeek JSON missing cue id ${b.pos}`);
+    }
+  }
+
   return map;
 }
 
 async function translateBatchWithRetry(
-  batch: SrtCue[],
+  batch: IndexedCue[],
   targetLang: string,
   apiKey: string,
   fetchImpl: typeof fetch
-): Promise<Map<number, string>> {
+): Promise<{ map: Map<number, string>; succeeded: boolean }> {
   try {
-    return await translateBatchOnce(batch, targetLang, apiKey, fetchImpl);
-  } catch {
+    return { map: await translateBatchOnce(batch, targetLang, apiKey, fetchImpl), succeeded: true };
+  } catch (err) {
+    if (err instanceof NonRetryableError) throw err;
     try {
-      return await translateBatchOnce(batch, targetLang, apiKey, fetchImpl);
-    } catch {
-      return new Map();
+      return { map: await translateBatchOnce(batch, targetLang, apiKey, fetchImpl), succeeded: true };
+    } catch (retryErr) {
+      if (retryErr instanceof NonRetryableError) throw retryErr;
+      return { map: new Map(), succeeded: false };
     }
   }
 }
@@ -102,8 +130,13 @@ export async function translateSrtWithDeepSeek(opts: TranslateOptions): Promise<
   const concurrency = Math.max(1, opts.concurrency ?? 6);
   const fetchImpl = opts.fetchImpl ?? fetch;
 
-  const batches = chunkCues(cues, batchSize);
-  const results = new Array<Map<number, string>>(batches.length);
+  const cueChunks = chunkCues(cues, batchSize);
+  let globalPos = 1;
+  const batches: IndexedCue[][] = cueChunks.map((chunk) =>
+    chunk.map((cue) => ({ pos: globalPos++, cue }))
+  );
+
+  const results = new Array<{ map: Map<number, string>; succeeded: boolean }>(batches.length);
   let cursor = 0;
 
   async function worker() {
@@ -123,17 +156,23 @@ export async function translateSrtWithDeepSeek(opts: TranslateOptions): Promise<
   const workers = Array.from({ length: Math.min(concurrency, batches.length) }, () => worker());
   await Promise.all(workers);
 
-  const translatedById = new Map<number, string>();
-  for (const batchMap of results) {
-    for (const [id, text] of batchMap.entries()) {
-      translatedById.set(id, text);
+  const translatedByPos = new Map<number, string>();
+  let anySucceeded = false;
+  for (const res of results) {
+    if (res.succeeded) anySucceeded = true;
+    for (const [pos, text] of res.map.entries()) {
+      translatedByPos.set(pos, text);
     }
   }
 
-  const merged: SrtCue[] = cues.map((cue) => ({
+  if (!anySucceeded && translatedByPos.size === 0) {
+    throw new Error("Translation failed for all batches");
+  }
+
+  const merged: SrtCue[] = cues.map((cue, idx) => ({
     index: cue.index,
     timecode: cue.timecode,
-    text: translatedById.get(cue.index) ?? cue.text,
+    text: translatedByPos.get(idx + 1) ?? cue.text,
   }));
 
   return serializeSrt(merged);

@@ -29,4 +29,13 @@ describe("srt", () => {
       [2, 2, 1]
     );
   });
+
+  it("splits cues on whitespace-only separator lines and ignores HTML comments", () => {
+    const raw =
+      "1\r\n00:00:01,000 --> 00:00:02,000\r\nFirst <!-- comment -->\r\n   \t \r\n2\r\n00:00:03,000 --> 00:00:04,000\r\nSecond\r\n";
+    const cues = parseSrt(raw);
+    assert.equal(cues.length, 2);
+    assert.equal(cues[0].text, "First <!-- comment -->");
+    assert.equal(cues[1].text, "Second");
+  });
 });

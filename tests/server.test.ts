@@ -54,8 +54,55 @@ describe("server", () => {
 
       const badUrl = await fetch(`http://127.0.0.1:${port}/translate?url=file:///etc/passwd`);
       assert.equal(badUrl.status, 400);
+
+      const badHttp = await fetch(`http://127.0.0.1:${port}/translate?url=http://`);
+      assert.equal(badHttp.status, 400);
+
+      const ssrfLocal = await fetch(`http://127.0.0.1:${port}/translate?url=${encodeURIComponent("http://127.0.0.1:8080/secret")}`);
+      assert.equal(ssrfLocal.status, 400);
+
+      const badPercent = await fetch(`http://127.0.0.1:${port}/subtitles/movie/tt123/%ZZ.json`);
+      assert.equal(badPercent.status, 400);
+      assert.match(badPercent.headers.get("content-type") ?? "", /application\/json/);
+
+      const noExtra = await fetch(`http://127.0.0.1:${port}/subtitles/movie/tt1234567.json`);
+      assert.equal(noExtra.status, 200);
+
+      const cfgRoute = await fetch(`http://127.0.0.1:${port}/e30/configure`);
+      assert.equal(cfgRoute.status, 200);
     } finally {
       server.close();
+      cache.close();
+    }
+  });
+
+  it("returns 500 when DEEPSEEK_API_KEY is missing and does not cache failed translations", async () => {
+    const cache = new TranslationCache(":memory:");
+    const mockFetch: typeof fetch = async (url) => {
+      if (String(url) === "https://subs.test/fail.srt") {
+        return new Response("1\n00:00:01,000 --> 00:00:02,000\nHi\n", { status: 200 });
+      }
+      return new Response("Unauthorized", { status: 401 });
+    };
+    const appNoKey = createApp({ envConfig: loadEnvConfig({}), cache, fetchImpl: mockFetch });
+    const srv1 = appNoKey.listen(0);
+    const p1 = (srv1.address() as { port: number }).port;
+    try {
+      const res = await fetch(`http://127.0.0.1:${p1}/translate?url=${encodeURIComponent("https://subs.test/fail.srt")}`);
+      assert.equal(res.status, 500);
+    } finally {
+      srv1.close();
+    }
+
+    const appWithKey = createApp({ envConfig: loadEnvConfig({ DEEPSEEK_API_KEY: "sk-bad" }), cache, fetchImpl: mockFetch });
+    const srv2 = appWithKey.listen(0);
+    const p2 = (srv2.address() as { port: number }).port;
+    try {
+      const res = await fetch(`http://127.0.0.1:${p2}/translate?url=${encodeURIComponent("https://subs.test/fail.srt")}`);
+      assert.equal(res.status, 502);
+      assert.equal(cache.get("anything"), undefined);
+    } finally {
+      srv2.close();
       cache.close();
     }
   });

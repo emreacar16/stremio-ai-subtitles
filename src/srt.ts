@@ -13,12 +13,13 @@ export function parseSrt(raw: string): SrtCue[] {
 
   if (!normalized) return [];
 
-  const blocks = normalized.split(/\n{2,}/);
+  const blocks = normalized.split(/\n[ \t]*\n+/);
   const cues: SrtCue[] = [];
+  const timecodeRe = /^\d{2}:\d{2}:\d{2}[,.]\d{3}\s+-->\s+\d{2}:\d{2}:\d{2}[,.]\d{3}/;
 
   for (const block of blocks) {
     const lines = block.split("\n");
-    const tcIdx = lines.findIndex((line) => line.includes("-->"));
+    const tcIdx = lines.findIndex((line) => timecodeRe.test(line.trim()));
     if (tcIdx === -1) continue;
 
     const indexCandidate = tcIdx > 0 ? Number.parseInt(lines[tcIdx - 1].trim(), 10) : Number.NaN;

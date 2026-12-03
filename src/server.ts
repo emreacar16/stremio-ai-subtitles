@@ -1,8 +1,63 @@
-import express, { type Request, type Response } from "express";
+import { lookup } from "node:dns/promises";
+import { isIP } from "node:net";
+import express, { type NextFunction, type Request, type Response } from "express";
 import { resolveConfig, type AppEnvConfig } from "./config.ts";
 import { makeCacheKey, type TranslationCache } from "./cache.ts";
+import { parseSrt } from "./srt.ts";
 import { fetchUpstreamSubtitles, parseExtraString, scoreAndRankSubtitles } from "./subtitles.ts";
 import { translateSrtWithDeepSeek } from "./translator.ts";
+
+const MAX_SRT_BYTES = 2 * 1024 * 1024;
+
+function isPrivateIp(ip: string): boolean {
+  const lower = ip.toLowerCase();
+  if (lower === "::1" || lower === "::" || lower.startsWith("fe80:") || lower.startsWith("fc") || lower.startsWith("fd")) {
+    return true;
+  }
+  const v4 = lower.startsWith("::ffff:") ? lower.slice(7) : lower;
+  const parts = v4.split(".").map(Number);
+  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+    return false;
+  }
+  const [a, b] = parts;
+  return (
+    a === 0 ||
+    a === 10 ||
+    a === 127 ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) ||
+    (a === 100 && b >= 64 && b <= 127)
+  );
+}
+
+async function validatePublicHttpUrl(raw: string, checkDns: boolean): Promise<URL | null> {
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (!host || host === "localhost" || host.endsWith(".local") || host.endsWith(".internal")) {
+    return null;
+  }
+  if (isIP(host) !== 0) {
+    return isPrivateIp(host) ? null : parsed;
+  }
+  if (checkDns) {
+    try {
+      const addrs = await lookup(host, { all: true });
+      if (addrs.length === 0 || addrs.some((a) => isPrivateIp(a.address))) {
+        return null;
+      }
+    } catch {
+      return null;
+    }
+  }
+  return parsed;
+}
 
 export interface ServerDeps {
   envConfig: AppEnvConfig;
@@ -92,11 +147,15 @@ function renderConfigureHtml(): string {
 
 export function createApp(deps: ServerDeps): express.Express {
   const app = express();
+  app.set("trust proxy", true);
   const fetchImpl = deps.fetchImpl ?? fetch;
+  const checkDns = !deps.fetchImpl;
 
   app.use((_req, res, next) => {
     res.setHeader("Access-Control-Allow-Origin", "*");
     res.setHeader("Access-Control-Allow-Headers", "*");
+    res.setHeader("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
+    res.setHeader("X-Content-Type-Options", "nosniff");
     next();
   });
 
@@ -105,6 +164,10 @@ export function createApp(deps: ServerDeps): express.Express {
   });
 
   app.get("/configure", (_req, res) => {
+    res.type("html").send(renderConfigureHtml());
+  });
+
+  app.get("/:config/configure", (_req, res) => {
     res.type("html").send(renderConfigureHtml());
   });
 
@@ -131,7 +194,8 @@ export function createApp(deps: ServerDeps): express.Express {
     const upstream = await fetchUpstreamSubtitles(deps.envConfig.upstreamUrl, type, id, extraRaw, fetchImpl);
     const ranked = scoreAndRankSubtitles(upstream, extra, 5);
 
-    const origin = `${req.protocol}://${req.get("host")}`;
+    const host = req.get("host");
+    const origin = host ? `${req.protocol}://${host}` : `http://127.0.0.1:${deps.envConfig.port}`;
     const subtitles = ranked.map((item, idx) => {
       const qs = new URLSearchParams({
         url: item.url,
@@ -155,17 +219,19 @@ export function createApp(deps: ServerDeps): express.Express {
   app.get("/:config/subtitles/:type/:id.json", handleSubtitles);
 
   app.get("/translate", async (req: Request, res: Response) => {
-    const sourceUrl = typeof req.query.url === "string" ? req.query.url.trim() : "";
-    if (!sourceUrl.startsWith("http://") && !sourceUrl.startsWith("https://")) {
-      res.status(400).json({ error: "Valid http/https url query parameter is required" });
+    const sourceUrlRaw = typeof req.query.url === "string" ? req.query.url.trim() : "";
+    const validatedUrl = await validatePublicHttpUrl(sourceUrlRaw, checkDns);
+    if (!validatedUrl) {
+      res.status(400).json({ error: "Valid public http/https url query parameter is required" });
       return;
     }
+    const sourceUrl = validatedUrl.toString();
 
     const cfgToken = typeof req.query.cfg === "string" ? req.query.cfg : undefined;
     const resolved = resolveConfig(deps.envConfig, cfgToken);
     const targetLang =
       typeof req.query.lang === "string" && req.query.lang.trim()
-        ? req.query.lang.trim()
+        ? req.query.lang.trim().slice(0, 40)
         : resolved.targetLang;
 
     if (!resolved.deepseekApiKey) {
@@ -176,11 +242,24 @@ export function createApp(deps: ServerDeps): express.Express {
     try {
       const cacheKey = makeCacheKey(sourceUrl, targetLang);
       const translatedSrt = await deps.cache.getOrCreate(cacheKey, async () => {
-        const subRes = await fetchImpl(sourceUrl, { signal: AbortSignal.timeout(10000) });
+        const subRes = await fetchImpl(sourceUrl, {
+          redirect: "error",
+          signal: AbortSignal.timeout(10000),
+        });
         if (!subRes.ok) {
           throw new Error(`Failed to fetch source SRT: ${subRes.status}`);
         }
+        const contentLen = Number(subRes.headers.get("content-length") ?? "0");
+        if (Number.isFinite(contentLen) && contentLen > MAX_SRT_BYTES) {
+          throw new Error("Source SRT exceeds maximum allowed size");
+        }
         const rawSrt = await subRes.text();
+        if (Buffer.byteLength(rawSrt, "utf8") > MAX_SRT_BYTES) {
+          throw new Error("Source SRT exceeds maximum allowed size");
+        }
+        if (parseSrt(rawSrt).length === 0) {
+          throw new Error("Upstream response is not a valid SRT file");
+        }
         return translateSrtWithDeepSeek({
           rawSrt,
           targetLang,
@@ -195,6 +274,14 @@ export function createApp(deps: ServerDeps): express.Express {
       const message = err instanceof Error ? err.message : "Translation failed";
       res.status(502).json({ error: message });
     }
+  });
+
+  app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    if (err instanceof URIError) {
+      res.status(400).json({ error: "Malformed URL parameter" });
+      return;
+    }
+    res.status(500).json({ error: "Internal server error" });
   });
 
   return app;

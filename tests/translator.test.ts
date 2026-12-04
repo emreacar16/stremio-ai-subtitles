@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { translateSrt, translateSrtWithDeepSeek } from "../src/translator.ts";
 
 describe("translator", () => {
-  it("translates batches in parallel without touching timecodes and falls back on malformed batch", async () => {
+  it("translates batches in parallel without touching timecodes and throws on persistent malformed batch so partial SRT is never cached", async () => {
     const rawSrt = "1\n00:00:01,000 --> 00:00:02,000\nHello\n\n2\n00:00:03,000 --> 00:00:04,000\nWorld\n";
     let calls = 0;
     const mockFetch: typeof fetch = async (_url, init) => {
@@ -24,17 +24,19 @@ describe("translator", () => {
       );
     };
 
-    const out = await translateSrtWithDeepSeek({
-      rawSrt,
-      targetLang: "Turkish",
-      apiKey: "sk-test",
-      batchSize: 1,
-      concurrency: 2,
-      fetchImpl: mockFetch,
-    });
+    await assert.rejects(
+      () =>
+        translateSrtWithDeepSeek({
+          rawSrt,
+          targetLang: "Turkish",
+          apiKey: "sk-test",
+          batchSize: 1,
+          concurrency: 2,
+          fetchImpl: mockFetch,
+        }),
+      /Incomplete translation/
+    );
     assert.equal(calls, 3); // batch 1 (1 call) + batch 2 (1 call + 1 retry)
-    assert.match(out, /00:00:01,000 --> 00:00:02,000\nMerhaba/);
-    assert.match(out, /00:00:03,000 --> 00:00:04,000\nWorld/);
   });
 
   it("retries when a cue ID is missing, handles duplicate source indexes, and throws on 401 or total failure", async () => {

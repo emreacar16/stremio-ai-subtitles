@@ -32,6 +32,20 @@ describe("subtitles", () => {
     assert.ok(ranked.every((r) => r.lang === "eng"));
   });
 
+  it("prioritizes exact release group and source type over title-only matches and penalizes source mismatch", () => {
+    const items = [
+      { id: "1", url: "https://s/wrong.srt", lang: "eng", movieReleaseName: "The.Matrix.1999.1080p.WEB-DL.YIFY", g: "500" },
+      { id: "2", url: "https://s/right.srt", lang: "eng", movieReleaseName: "The.Matrix.1999.1080p.BluRay.x264-SPARKS", g: "10" },
+    ];
+    const ranked = scoreAndRankSubtitles(
+      items,
+      { filename: "The.Matrix.1999.1080p.BluRay.x264-SPARKS.mkv" },
+      5
+    );
+    assert.equal(ranked[0].url, "https://s/right.srt");
+    assert.match(ranked[0].label, /Release Eşleşti/);
+  });
+
   it("fetches upstream subtitles and returns empty array on non-ok response", async () => {
     const okFetch: typeof fetch = async () =>
       new Response(JSON.stringify({ subtitles: [{ id: "1", url: "https://s/1.srt", lang: "eng" }] }), { status: 200 });

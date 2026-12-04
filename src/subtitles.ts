@@ -44,6 +44,7 @@ export interface UpstreamSubtitle {
   subtitleFileName?: string;
   movieReleaseName?: string;
   m?: string;
+  g?: string | number;
   fpsMilli?: number;
 }
 
@@ -90,6 +91,28 @@ function tokenizeRelease(name?: string): Set<string> {
   return new Set(tokens);
 }
 
+function extractSourceType(tokens: Set<string>): string | undefined {
+  if (tokens.has("BLURAY") || tokens.has("BDRIP") || tokens.has("BRRIP") || tokens.has("REMUX")) return "BLURAY";
+  if (tokens.has("WEBDL") || tokens.has("WEBRIP") || tokens.has("WEB")) return "WEB";
+  if (tokens.has("HDTV")) return "HDTV";
+  if (tokens.has("DVDRIP")) return "DVDRIP";
+  return undefined;
+}
+
+function extractReleaseGroup(name?: string): string | undefined {
+  if (!name) return undefined;
+  const cleaned = name.replace(/\.[a-z0-9]{2,4}$/i, "").replace(/\[[^\]]+\]$/, "").trim();
+  const dashIdx = cleaned.lastIndexOf("-");
+  if (dashIdx === -1) return undefined;
+  const grp = cleaned.slice(dashIdx + 1).trim().toUpperCase();
+  return /^[A-Z0-9]{2,15}$/.test(grp) ? grp : undefined;
+}
+
+const SYNC_TOKENS = new Set([
+  "AMZN", "NF", "DSNP", "ATVP", "HMAX", "PMTP",
+  "2160P", "1080P", "720P", "X264", "X265", "H264", "H265", "HEVC",
+]);
+
 function isEnglish(lang: string): boolean {
   const l = lang.toLowerCase();
   return l === "eng" || l === "en" || l === "english";
@@ -115,9 +138,12 @@ export function scoreAndRankSubtitles(
   const pool = englishItems.length > 0 ? englishItems : valid;
 
   const targetTokens = tokenizeRelease(extra.filename);
+  const targetSource = extractSourceType(targetTokens);
+  const targetGroup = extractReleaseGroup(extra.filename);
 
   const scored: RankedSubtitle[] = pool.map((item, idx) => {
-    let score = Math.max(0, 50 - idx);
+    const grade = Number(item.g) || 0;
+    let score = Math.min(49, grade * 0.1) + Math.max(0, 20 - idx * 0.2);
     let reason = `Aday #${idx + 1}`;
 
     const releaseName =
@@ -135,7 +161,7 @@ export function scoreAndRankSubtitles(
       );
 
     if (isHashMatch) {
-      score += 1000;
+      score += 2000;
       reason = "Hash Eşleşti";
     } else if (targetTokens.size > 0) {
       const candidateText = [
@@ -147,12 +173,27 @@ export function scoreAndRankSubtitles(
         .filter(Boolean)
         .join(" ");
       const candidateTokens = tokenizeRelease(candidateText);
-      let matches = 0;
-      for (const tok of targetTokens) {
-        if (candidateTokens.has(tok)) matches += 1;
+      const candidateSource = extractSourceType(candidateTokens);
+      const candidateGroup =
+        extractReleaseGroup(item.movieReleaseName) ||
+        extractReleaseGroup(item.subtitleFileName) ||
+        extractReleaseGroup(item.SubFileName);
+
+      let releaseBonus = 0;
+      if (targetGroup && candidateGroup && targetGroup === candidateGroup) {
+        releaseBonus += 500;
       }
-      if (matches >= 2) {
-        score += matches * 100;
+      if (targetSource && candidateSource) {
+        releaseBonus += targetSource === candidateSource ? 250 : -200;
+      }
+      for (const tok of targetTokens) {
+        if (SYNC_TOKENS.has(tok) && candidateTokens.has(tok)) {
+          releaseBonus += 60;
+        }
+      }
+
+      score += releaseBonus;
+      if (releaseBonus >= 200) {
         reason = "Release Eşleşti";
       }
     }

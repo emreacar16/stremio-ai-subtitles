@@ -103,7 +103,7 @@ async function translateBatchOnce(
       Authorization: `Bearer ${target.apiKey}`,
     },
     body: JSON.stringify(payload),
-    signal: AbortSignal.timeout(30000),
+    signal: AbortSignal.timeout(45000),
   });
 
   if (res.status === 401 || res.status === 402 || res.status === 403 || res.status === 429) {
@@ -205,16 +205,16 @@ async function runWithTarget(
   await Promise.all(workers);
 
   const translatedByPos = new Map<number, string>();
-  let anySucceeded = false;
+  let anyFailed = false;
   for (const res of results) {
-    if (res.succeeded) anySucceeded = true;
+    if (!res.succeeded) anyFailed = true;
     for (const [pos, text] of res.map.entries()) {
       translatedByPos.set(pos, text);
     }
   }
 
-  if (!anySucceeded && translatedByPos.size === 0) {
-    throw new Error(`Translation failed for all batches (${target.name})`);
+  if (anyFailed || translatedByPos.size === 0) {
+    throw new Error(`Incomplete translation: failed batch on ${target.name}`);
   }
 
   const merged: SrtCue[] = cues.map((cue, idx) => ({
@@ -238,8 +238,8 @@ export async function translateSrt(opts: MultiProviderTranslateOptions): Promise
         endpoint: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
         model: opts.geminiModel || "gemini-2.5-flash",
         apiKey: opts.geminiApiKey,
-        defaultBatchSize: 120,
-        defaultConcurrency: 3,
+        defaultBatchSize: 50,
+        defaultConcurrency: 2,
       }
     : null;
 
@@ -249,7 +249,7 @@ export async function translateSrt(opts: MultiProviderTranslateOptions): Promise
         endpoint: "https://api.deepseek.com/v1/chat/completions",
         model: "deepseek-chat",
         apiKey: opts.deepseekApiKey,
-        defaultBatchSize: 80,
+        defaultBatchSize: 60,
         defaultConcurrency: 6,
       }
     : null;

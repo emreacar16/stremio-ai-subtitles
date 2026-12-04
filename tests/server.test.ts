@@ -149,4 +149,43 @@ describe("server", () => {
       cache.close();
     }
   });
+
+  it("returns placeholder SRT immediately when translation exceeds wait budget, then serves cached translation", async () => {
+    const cache = new TranslationCache(":memory:");
+    const mockFetch: typeof fetch = async (url) => {
+      if (String(url) === "https://subs.test/slow.srt") {
+        return new Response("1\n00:00:01,000 --> 00:00:02,000\nHello\n", { status: 200 });
+      }
+      await new Promise((r) => setTimeout(r, 120));
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content: JSON.stringify({ items: [{ id: 1, t: "Merhaba" }] }) } }] }),
+        { status: 200 }
+      );
+    };
+
+    const app = createApp({
+      envConfig: loadEnvConfig({ DEEPSEEK_API_KEY: "sk-test" }),
+      cache,
+      fetchImpl: mockFetch,
+      translateWaitMs: 30,
+    });
+    const srv = app.listen(0);
+    const port = (srv.address() as { port: number }).port;
+    try {
+      const target = `http://127.0.0.1:${port}/translate?url=${encodeURIComponent("https://subs.test/slow.srt")}`;
+      const r1 = await fetch(target);
+      assert.equal(r1.status, 200);
+      assert.equal(r1.headers.get("cache-control"), "no-store");
+      assert.match(await r1.text(), /hazırlanıyor/);
+
+      await new Promise((r) => setTimeout(r, 180));
+      const r2 = await fetch(target);
+      assert.equal(r2.status, 200);
+      assert.match(r2.headers.get("cache-control") ?? "", /max-age=/);
+      assert.match(await r2.text(), /Merhaba/);
+    } finally {
+      srv.close();
+      cache.close();
+    }
+  });
 });

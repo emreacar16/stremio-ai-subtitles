@@ -66,7 +66,11 @@ export interface ServerDeps {
   envConfig: AppEnvConfig;
   cache: TranslationCache;
   fetchImpl?: typeof fetch;
+  translateWaitMs?: number;
 }
+
+const PLACEHOLDER_SRT =
+  "1\n00:00:00,000 --> 00:00:35,000\n⏳ AI Çeviri hazırlanıyor (~15-30 sn)...\nHazır olunca altyazıyı 1 kez kapatıp açın.\n";
 
 const MANIFEST_BASE = {
   id: "community.deepseek.subtitles",
@@ -166,6 +170,44 @@ export function createApp(deps: ServerDeps): express.Express {
   app.set("trust proxy", true);
   const fetchImpl = deps.fetchImpl ?? fetch;
   const checkDns = !deps.fetchImpl;
+  const translateWaitMs = deps.translateWaitMs ?? 3500;
+
+  const startOrGetTranslation = (
+    sourceUrl: string,
+    targetLang: string,
+    resolved: ReturnType<typeof resolveConfig>
+  ): Promise<string> => {
+    const cacheKey = makeCacheKey(sourceUrl, targetLang);
+    return deps.cache.getOrCreate(cacheKey, async () => {
+      const subRes = await fetchImpl(sourceUrl, {
+        redirect: "error",
+        signal: AbortSignal.timeout(10000),
+      });
+      if (!subRes.ok) {
+        throw new Error(`Failed to fetch source SRT: ${subRes.status}`);
+      }
+      const contentLen = Number(subRes.headers.get("content-length") ?? "0");
+      if (Number.isFinite(contentLen) && contentLen > MAX_SRT_BYTES) {
+        throw new Error("Source SRT exceeds maximum allowed size");
+      }
+      const rawSrt = await subRes.text();
+      if (Buffer.byteLength(rawSrt, "utf8") > MAX_SRT_BYTES) {
+        throw new Error("Source SRT exceeds maximum allowed size");
+      }
+      if (parseSrt(rawSrt).length === 0) {
+        throw new Error("Upstream response is not a valid SRT file");
+      }
+      return translateSrt({
+        rawSrt,
+        targetLang,
+        aiProvider: resolved.aiProvider,
+        geminiApiKey: resolved.geminiApiKey,
+        geminiModel: resolved.geminiModel,
+        deepseekApiKey: resolved.deepseekApiKey,
+        fetchImpl,
+      });
+    });
+  };
 
   app.use((_req, res, next) => {
     res.setHeader("Access-Control-Allow-Origin", "*");
@@ -263,6 +305,17 @@ export function createApp(deps: ServerDeps): express.Express {
     const host = req.get("host");
     const origin = host ? `${req.protocol}://${host}` : `http://127.0.0.1:${deps.envConfig.port}`;
     const isoLang = toIso639_2(cfg.targetLang);
+    if (cfg.geminiApiKey || cfg.deepseekApiKey) {
+      for (const item of ranked.slice(0, 2)) {
+        validatePublicHttpUrl(item.url, checkDns)
+          .then((valid) => {
+            if (valid) {
+              return startOrGetTranslation(valid.toString(), cfg.targetLang, cfg);
+            }
+          })
+          .catch(() => {});
+      }
+    }
     const subtitles = ranked.map((item, idx) => {
       const qs = new URLSearchParams({
         url: item.url,
@@ -309,38 +362,33 @@ export function createApp(deps: ServerDeps): express.Express {
 
     try {
       const cacheKey = makeCacheKey(sourceUrl, targetLang);
-      const translatedSrt = await deps.cache.getOrCreate(cacheKey, async () => {
-        const subRes = await fetchImpl(sourceUrl, {
-          redirect: "error",
-          signal: AbortSignal.timeout(10000),
-        });
-        if (!subRes.ok) {
-          throw new Error(`Failed to fetch source SRT: ${subRes.status}`);
-        }
-        const contentLen = Number(subRes.headers.get("content-length") ?? "0");
-        if (Number.isFinite(contentLen) && contentLen > MAX_SRT_BYTES) {
-          throw new Error("Source SRT exceeds maximum allowed size");
-        }
-        const rawSrt = await subRes.text();
-        if (Buffer.byteLength(rawSrt, "utf8") > MAX_SRT_BYTES) {
-          throw new Error("Source SRT exceeds maximum allowed size");
-        }
-        if (parseSrt(rawSrt).length === 0) {
-          throw new Error("Upstream response is not a valid SRT file");
-        }
-        return translateSrt({
-          rawSrt,
-          targetLang,
-          aiProvider: resolved.aiProvider,
-          geminiApiKey: resolved.geminiApiKey,
-          geminiModel: resolved.geminiModel,
-          deepseekApiKey: resolved.deepseekApiKey,
-          fetchImpl,
-        });
-      });
+      const cached = deps.cache.get(cacheKey);
+      if (cached !== undefined) {
+        res.setHeader("Content-Type", "text/plain; charset=utf-8");
+        res.setHeader("Cache-Control", "public, max-age=86400");
+        res.status(200).send(cached);
+        return;
+      }
+
+      const job = startOrGetTranslation(sourceUrl, targetLang, resolved);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const outcome = await Promise.race([
+        job.then((srt) => ({ kind: "ready" as const, srt })),
+        new Promise<{ kind: "pending" }>((resolvePromise) => {
+          timer = setTimeout(() => resolvePromise({ kind: "pending" }), translateWaitMs);
+        }),
+      ]);
+      if (timer) clearTimeout(timer);
 
       res.setHeader("Content-Type", "text/plain; charset=utf-8");
-      res.status(200).send(translatedSrt);
+      if (outcome.kind === "ready") {
+        res.setHeader("Cache-Control", "public, max-age=86400");
+        res.status(200).send(outcome.srt);
+      } else {
+        job.catch(() => {});
+        res.setHeader("Cache-Control", "no-store");
+        res.status(200).send(PLACEHOLDER_SRT);
+      }
     } catch (err) {
       const message = err instanceof Error ? err.message : "Translation failed";
       res.status(502).json({ error: message });

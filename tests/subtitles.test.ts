@@ -1,6 +1,12 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { parseExtraString, scoreAndRankSubtitles, fetchUpstreamSubtitles, toIso639_2 } from "../src/subtitles.ts";
+import {
+  parseExtraString,
+  scoreAndRankSubtitles,
+  fetchUpstreamSubtitles,
+  fetchWyzieSubtitles,
+  toIso639_2,
+} from "../src/subtitles.ts";
 
 describe("subtitles", () => {
   it("parses Stremio extra string preserving + in filenames", () => {
@@ -62,5 +68,22 @@ describe("subtitles", () => {
     assert.equal(toIso639_2("German"), "deu");
     assert.equal(toIso639_2("English"), "eng");
     assert.equal(toIso639_2("tur"), "tur");
+  });
+
+  it("fetches fallback subtitles from Wyzie Subs when API key is provided", async () => {
+    const mockFetch: typeof fetch = async (url) => {
+      const u = String(url);
+      assert.match(u, /sub\.wyzie\.ru\/search\?id=tt6151526&season=2&episode=8&.*key=wk-test/);
+      return new Response(
+        JSON.stringify([
+          { id: "w1", url: "https://sub.wyzie.ru/file/1.srt", language: "en", release: "The.Rainmaker.S02E08.1080p.WEB" },
+        ]),
+        { status: 200 }
+      );
+    };
+    const res = await fetchWyzieSubtitles("series", "tt6151526:2:8", "wk-test", mockFetch);
+    assert.equal(res.length, 1);
+    assert.equal(res[0].lang, "eng");
+    assert.equal(res[0].movieReleaseName, "The.Rainmaker.S02E08.1080p.WEB");
   });
 });

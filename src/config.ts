@@ -10,6 +10,7 @@ export interface AppEnvConfig {
   dbPath: string;
   upstreamUrl: string;
   openSubtitlesApiKey?: string;
+  wyzieApiKey?: string;
 }
 
 export interface UserConfig {
@@ -18,6 +19,7 @@ export interface UserConfig {
   deepseekApiKey?: string;
   targetLang?: string;
   openSubtitlesApiKey?: string;
+  wyzieApiKey?: string;
 }
 
 export interface ResolvedConfig {
@@ -27,6 +29,7 @@ export interface ResolvedConfig {
   deepseekApiKey: string;
   targetLang: string;
   openSubtitlesApiKey?: string;
+  wyzieApiKey?: string;
 }
 
 function parseProvider(raw?: string): AiProvider | undefined {
@@ -47,6 +50,7 @@ export function loadEnvConfig(env: NodeJS.ProcessEnv = process.env): AppEnvConfi
     dbPath: (env.DB_PATH ?? "./cache.sqlite").trim() || "./cache.sqlite",
     upstreamUrl: (env.UPSTREAM_URL ?? "https://opensubtitles-v3.strem.io").replace(/\/+$/, ""),
     openSubtitlesApiKey: env.OPENSUBTITLES_API_KEY?.trim() || undefined,
+    wyzieApiKey: env.WYZIE_API_KEY?.trim() || undefined,
   };
 }
 
@@ -57,6 +61,7 @@ export function encodeUserConfig(cfg: UserConfig): string {
   if (cfg.deepseekApiKey?.trim()) clean.deepseekApiKey = cfg.deepseekApiKey.trim();
   if (cfg.targetLang?.trim()) clean.targetLang = cfg.targetLang.trim();
   if (cfg.openSubtitlesApiKey?.trim()) clean.openSubtitlesApiKey = cfg.openSubtitlesApiKey.trim();
+  if (cfg.wyzieApiKey?.trim()) clean.wyzieApiKey = cfg.wyzieApiKey.trim();
   return Buffer.from(JSON.stringify(clean), "utf8").toString("base64url");
 }
 
@@ -81,6 +86,9 @@ export function decodeUserConfig(encoded?: string): UserConfig {
     if (typeof parsed.openSubtitlesApiKey === "string" && parsed.openSubtitlesApiKey.trim()) {
       out.openSubtitlesApiKey = parsed.openSubtitlesApiKey.trim();
     }
+    if (typeof parsed.wyzieApiKey === "string" && parsed.wyzieApiKey.trim()) {
+      out.wyzieApiKey = parsed.wyzieApiKey.trim();
+    }
     return out;
   } catch {
     return {};
@@ -96,5 +104,6 @@ export function resolveConfig(envCfg: AppEnvConfig, encoded?: string): ResolvedC
     deepseekApiKey: userCfg.deepseekApiKey ?? envCfg.deepseekApiKey,
     targetLang: userCfg.targetLang ?? envCfg.targetLang,
     openSubtitlesApiKey: userCfg.openSubtitlesApiKey ?? envCfg.openSubtitlesApiKey,
+    wyzieApiKey: userCfg.wyzieApiKey ?? envCfg.wyzieApiKey,
   };
 }

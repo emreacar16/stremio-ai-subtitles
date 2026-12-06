@@ -7,7 +7,7 @@ import { makeCacheKey, type TranslationCache } from "./cache.ts";
 import { CATALOG_DEFINITIONS, fetchTurkishCatalog } from "./catalog.ts";
 import { fetchAndTranslateMeta, stripAitrPrefix } from "./meta.ts";
 import { parseSrt } from "./srt.ts";
-import { fetchUpstreamSubtitles, parseExtraString, scoreAndRankSubtitles, toIso639_2 } from "./subtitles.ts";
+import { fetchAllUpstreamSubtitles, parseExtraString, scoreAndRankSubtitles, toIso639_2 } from "./subtitles.ts";
 import { translateSrt } from "./translator.ts";
 
 const MAX_SRT_BYTES = 2 * 1024 * 1024;
@@ -299,7 +299,14 @@ export function createApp(deps: ServerDeps): express.Express {
 
     const cfg = resolveConfig(deps.envConfig, configToken);
     const extra = parseExtraString(extraRaw);
-    const upstream = await fetchUpstreamSubtitles(deps.envConfig.upstreamUrl, type, id, extraRaw, fetchImpl);
+    const upstream = await fetchAllUpstreamSubtitles(
+      deps.envConfig.upstreamUrl,
+      type,
+      id,
+      extraRaw,
+      cfg.wyzieApiKey,
+      fetchImpl
+    );
     const ranked = scoreAndRankSubtitles(upstream, extra, 5);
 
     const host = req.get("host");

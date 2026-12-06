@@ -242,3 +242,73 @@ export async function fetchUpstreamSubtitles(
     return [];
   }
 }
+
+interface WyzieItem {
+  id?: string | number;
+  url?: string;
+  language?: string;
+  release?: string;
+  display?: string;
+}
+
+export async function fetchWyzieSubtitles(
+  type: string,
+  id: string,
+  apiKey?: string,
+  fetchImpl: typeof fetch = fetch
+): Promise<UpstreamSubtitle[]> {
+  if (!apiKey) return [];
+  const [imdbId, season, episode] = id.split(":");
+  if (!imdbId) return [];
+
+  const qs = new URLSearchParams({ id: imdbId });
+  if (type === "series" && season && episode) {
+    qs.set("season", season);
+    qs.set("episode", episode);
+  }
+  qs.set("language", "en");
+  qs.set("format", "srt");
+  qs.set("key", apiKey);
+
+  try {
+    const res = await fetchImpl(`https://sub.wyzie.ru/search?${qs.toString()}`, {
+      headers: { Accept: "application/json" },
+      signal: AbortSignal.timeout(6000),
+    });
+    if (!res.ok) return [];
+    const data = (await res.json()) as WyzieItem[];
+    if (!Array.isArray(data)) return [];
+    return data
+      .filter((item) => typeof item?.url === "string" && item.url.startsWith("http"))
+      .map((item, idx) => ({
+        id: `wyzie-${item.id ?? idx}`,
+        url: item.url as string,
+        lang: "eng",
+        movieReleaseName: item.release || item.display,
+      }));
+  } catch {
+    return [];
+  }
+}
+
+export async function fetchAllUpstreamSubtitles(
+  upstreamUrl: string,
+  type: string,
+  id: string,
+  extraRaw: string | undefined,
+  wyzieApiKey: string | undefined,
+  fetchImpl: typeof fetch = fetch
+): Promise<UpstreamSubtitle[]> {
+  const [osList, wyzieList] = await Promise.all([
+    fetchUpstreamSubtitles(upstreamUrl, type, id, extraRaw, fetchImpl),
+    fetchWyzieSubtitles(type, id, wyzieApiKey, fetchImpl),
+  ]);
+  const seen = new Set<string>();
+  const merged: UpstreamSubtitle[] = [];
+  for (const item of [...osList, ...wyzieList]) {
+    if (!item?.url || seen.has(item.url)) continue;
+    seen.add(item.url);
+    merged.push(item);
+  }
+  return merged;
+}
